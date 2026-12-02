@@ -29,6 +29,9 @@ internal sealed class Controller:ApplicationContext
     private string key="";
     private readonly HttpClient http=new(new HttpClientHandler{AllowAutoRedirect=false}){Timeout=TimeSpan.FromSeconds(90)};
     private readonly ApiClient api;
+    private readonly HttpClient updateHttp=new(new HttpClientHandler{AllowAutoRedirect=false}){Timeout=TimeSpan.FromSeconds(15)};
+    private readonly CancellationTokenSource updateLifetime=new();
+    private bool checkingUpdates;
     private readonly HotkeyWindow hotkeys=new();
     private readonly ResultForm result=new();
     private readonly Bubble bubble;
@@ -55,12 +58,15 @@ internal sealed class Controller:ApplicationContext
         menu.Items.Add("绑定游戏窗口（3秒后）",null,(_,_)=>_=Bind());
         menu.Items.Add("选择图片翻译…",null,(_,_)=>_=LoadPicture());
         menu.Items.Add("设置 API 与热键",null,(_,_)=>OpenSettings());
+        menu.Items.Add("检查更新",null,(_,_)=>_=CheckUpdates());
+        menu.Items.Add("打开 GitHub",null,(_,_)=>OpenPage(UpdateClient.RepositoryPage));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("退出",null,(_,_)=>Shutdown());
-        bubble=new Bubble(menu){Icon=icon};bubble.CaptureRequested=()=>_=Capture();
+        bubble=new Bubble(menu,settings){Icon=icon};bubble.CaptureRequested=()=>_=Capture();
         tray=new NotifyIcon{Icon=icon,Text="豆奶剑灵翻译助手 · 右键设置",Visible=true,ContextMenuStrip=menu};
         tray.DoubleClick+=(_,_)=>{result.Unlock();result.ShowPage();};
         result.CaptureRequested=()=>_=Capture();result.SettingsRequested=OpenSettings;
+        result.CheckUpdatesRequested=()=>_=CheckUpdates();result.RepositoryRequested=()=>OpenPage(UpdateClient.RepositoryPage);
         result.ReplyRequested=()=>_=GenerateReply();result.RetryRequested=()=>_=Translate();
         result.BindRequested=()=>_=Bind();result.CancelRequested=()=>requestCancel?.Cancel();
         result.ReplyEdited=()=>{strokes=null;inputCancel?.Cancel();};
@@ -73,6 +79,7 @@ internal sealed class Controller:ApplicationContext
         try{if(settings.RememberKey)key=Native.ReadKey(settings.CredentialId);}catch{result.Status("读取已保存 Key 失败，可在设置中重新填写。");}
         if(!hotkeys.Configure(settings.Hotkey,settings.Modifiers))result.Status("启动热键被占用，请在设置中修改。");
         result.SetShortcut(Shortcut(settings));bubble.Show();
+        if(bubble.IconFellBack)Status("保存的悬浮图标无法读取，已恢复原人物；可在设置中重新选择。");
         if(string.IsNullOrWhiteSpace(key))bubble.BeginInvoke(OpenSettings);
     }
     private static string Shortcut(Settings s)=>HotkeyCapture.Describe(s.Hotkey,s.Modifiers);
@@ -85,8 +92,48 @@ internal sealed class Controller:ApplicationContext
         settingsWindow=new SettingsForm(settings,key,api,CommitSettings,
             endpoint=>Native.ReadKey(Native.CredentialTarget(endpoint)),endpoint=>{
                 Native.DeleteKey(Native.CredentialTarget(endpoint));if(endpoint==ApiClient.Endpoint(settings.BaseUrl))key="";
-            });
+            },()=>_=CheckUpdates(),()=>OpenPage(UpdateClient.RepositoryPage));
+        settingsWindow.UpdateChecking(checkingUpdates);
         settingsWindow.Icon=icon;settingsWindow.Show();
+    }
+    private IWin32Window UpdateOwner()=>settingsWindow is {IsDisposed:false,Visible:true}?settingsWindow:result.Visible?result:bubble;
+    private void OpenPage(string url)
+    {
+        try{Process.Start(new ProcessStartInfo(url){UseShellExecute=true});}
+        catch{if(!exiting)MessageBox.Show(UpdateOwner(),"无法打开浏览器，请手动访问：\n"+url,"打开 GitHub",MessageBoxButtons.OK,MessageBoxIcon.Information);}
+    }
+    private async Task CheckUpdates()
+    {
+        if(exiting||checkingUpdates)return;
+        if(inputRunning||busy||capturing||binding){Status("请等待当前操作完成后再检查更新。");return;}
+        checkingUpdates=true;result.UpdateChecking(true);if(settingsWindow is {IsDisposed:false})settingsWindow.UpdateChecking(true);
+        try{
+            Status("正在检查 GitHub 最新正式版…");
+            var latest=await new UpdateClient(updateHttp).Check(updateLifetime.Token);
+            if(exiting)return;
+            string message;bool newer=latest is not null&&latest.Version>UpdateClient.Normalize(AppVersion.Current);
+            if(latest is null)message=$"当前版本：{AppVersion.Label}\nGitHub 尚无可用的正式发布版本。";
+            else if(newer)message=$"当前版本：{AppVersion.Label}\n最新版本：{latest.Tag}\n\n是否打开 GitHub 发布页面下载新版？\n下载后先退出旧版，解压后以管理员身份运行，已有配置会保留。";
+            else if(latest.Version==UpdateClient.Normalize(AppVersion.Current))message=$"当前版本：{AppVersion.Label}\n已是 GitHub 最新正式版。";
+            else message=$"当前版本：{AppVersion.Label}\nGitHub 最新正式版：{latest.Tag}\n\n你的版本比当前公开发布版本更新，无需降级。";
+            Status(newer?"发现新版本："+latest!.Tag:latest is null?"尚无正式发布版本。":"检查完成，无需更新。");
+            // Never interrupt an in-progress game input session with a modal dialog.
+            if(inputRunning){Status("更新检查完成，请在输入结束后再次点击检查更新查看结果。");return;}
+            var answer=MessageBox.Show(UpdateOwner(),message,"检查更新",newer?MessageBoxButtons.YesNo:MessageBoxButtons.OK,MessageBoxIcon.Information);
+            if(newer&&answer==DialogResult.Yes)OpenPage(latest!.Page.AbsoluteUri);
+        }catch(Exception e){
+            if(exiting)return;
+            string message=e switch{
+                OperationCanceledException=>"检查更新超时，请检查网络后重试。",
+                InvalidOperationException=>e.Message,
+                _=>"暂时无法连接 GitHub，请检查网络后重试。"};
+            Status(message);
+            if(!inputRunning&&MessageBox.Show(UpdateOwner(),message+"\n\n是否手动打开 GitHub 发布页面？","检查更新",MessageBoxButtons.YesNo,MessageBoxIcon.Information)==DialogResult.Yes)
+                OpenPage(UpdateClient.ReleasesPage);
+        }finally{
+            checkingUpdates=false;
+            if(!exiting){result.UpdateChecking(false);if(settingsWindow is {IsDisposed:false})settingsWindow.UpdateChecking(false);}
+        }
     }
     private void CommitSettings(Settings draft,string newKey)
     {
@@ -98,7 +145,8 @@ internal sealed class Controller:ApplicationContext
             else Native.DeleteKey(draft.CredentialId);
             draft.Save();settings=draft;key=newKey;
         }catch {hotkeys.Configure(settings.Hotkey,settings.Modifiers);throw;}
-        result.SetShortcut(Shortcut(settings));Status("设置已保存，下次请求生效。");
+        bubble.ApplyIcon(settings);
+        result.SetShortcut(Shortcut(settings));Status(bubble.IconFellBack?"设置已保存；所选图标无法读取，已恢复原人物。":"设置已保存，悬浮图标已更新；API 设置下次请求生效。");
     }
     private bool ReadyForRequest()
     {
@@ -212,8 +260,8 @@ internal sealed class Controller:ApplicationContext
     }
     private void Shutdown()
     {
-        if(exiting)return;exiting=true;requestCancel?.Cancel();inputCancel?.Cancel();
+        if(exiting)return;exiting=true;requestCancel?.Cancel();inputCancel?.Cancel();updateLifetime.Cancel();
         foregroundMonitor.Stop();foregroundMonitor.Dispose();tray.Visible=false;tray.Dispose();hotkeys.Dispose();
-        settingsWindow?.Close();result.Shutdown();bubble.Close();http.Dispose();icon.Dispose();ExitThread();
+        settingsWindow?.Close();result.Shutdown();bubble.Close();http.Dispose();updateHttp.Dispose();icon.Dispose();ExitThread();
     }
 }

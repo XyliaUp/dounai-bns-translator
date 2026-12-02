@@ -3,7 +3,8 @@ namespace Bns.App;
 internal sealed class ResultForm:Form
 {
     internal Action? CaptureRequested,SettingsRequested,ReplyRequested,RetryRequested,BindRequested,CancelRequested;
-    internal Action? ReplyEdited;
+    internal Action? ReplyEdited,CheckUpdatesRequested,RepositoryRequested;
+    private readonly Button updateButton;
     internal readonly TextBox Chinese=new(){Multiline=true,Dock=DockStyle.Fill,MaxLength=1500,ScrollBars=ScrollBars.Vertical};
     internal readonly CheckBox Context=new(){Text="结合刚才聊天",AutoSize=true};
     internal readonly CheckBox Approved=new(){Text="已核对韩文及中文回译，允许热键输入",AutoSize=true};
@@ -20,10 +21,17 @@ internal sealed class ResultForm:Form
     private bool closing,locked;
     internal ResultForm()
     {
-        Text="豆奶剑灵翻译助手 · 翻译 / 回复 · v0.2.5";AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Microsoft YaHei UI",10);BackColor=Ui.Canvas;ForeColor=Ui.Ink;
+        Text="豆奶剑灵翻译助手 · 翻译 / 回复 · "+AppVersion.Label;AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Microsoft YaHei UI",10);BackColor=Ui.Canvas;ForeColor=Ui.Ink;
         TopMost=true;Opacity=1;ClientSize=new Size(580,740);MinimumSize=new Size(440,440);StartPosition=FormStartPosition.Manual;Location=new Point(420,250);
         var header=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,WrapContents=true,BackColor=Ui.Canvas,Padding=new Padding(0,4,0,4)};
         header.Controls.AddRange([Ui.Primary(Ui.Button("＋ 截图翻译",()=>CaptureRequested?.Invoke())),Ui.Button("设置",()=>SettingsRequested?.Invoke()),Ui.Button("绑定游戏",()=>BindRequested?.Invoke()),Ui.Button("收起",Hide)]);
+        Button Compact(string title,string description,Action action){
+            var b=Ui.Button(title,action);b.AutoSize=false;b.MinimumSize=b.Size=new Size(36,36);b.Padding=new Padding(0);b.AccessibleName=description;return b;
+        }
+        updateButton=Compact("↻","检查更新",()=>CheckUpdatesRequested?.Invoke());
+        var github=Compact("GH","打开 GitHub 仓库",()=>RepositoryRequested?.Invoke());
+        var tools=new ToolTip();tools.SetToolTip(updateButton,"检查更新");tools.SetToolTip(github,"打开 GitHub 仓库");
+        header.Controls.AddRange([updateButton,github]);
         var appearance=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,WrapContents=true,Padding=new Padding(4)};
         var alpha=new TrackBar{Minimum=35,Maximum=100,Value=100,TickStyle=TickStyle.None,Width=95};alpha.ValueChanged+=(_,_)=>Opacity=alpha.Value/100.0;
         var size=new NumericUpDown{Minimum=12,Maximum=28,Value=14,Width=60};size.ValueChanged+=(_,_)=>{translation.Font=new Font(Font.FontFamily,(float)size.Value);korean.Font=translation.Font;chineseBack.Font=translation.Font;sequence.Font=new Font("Consolas",(float)size.Value);};
@@ -97,6 +105,7 @@ internal sealed class ResultForm:Form
     private static void Copy(string value){if(!string.IsNullOrEmpty(value)){try{Clipboard.SetText(value);}catch{MessageBox.Show("剪贴板忙，请再试一次。");}}}
     internal void ShowPage(bool replyPage=false){tabs.SelectedIndex=replyPage?1:0;Show();Activate();}
     internal void Status(string value)=>status.Text=value;
+    internal void UpdateChecking(bool value)=>updateButton.Enabled=!value;
     internal void SetTarget(string value)=>target.Text=value;
     internal void SetChat(List<ChatLine> lines){chat.Clear();chat.AddRange(lines);RenderChat();if(Context.Checked){ClearReply();ReplyEdited?.Invoke();}}
     private void RenderChat()=>translation.Text=chat.Count==0?"没有识别到聊天消息。":string.Join("\r\n\r\n",chat.Select(c=>original.Checked?c.Source+"\r\n"+c.Translation:c.Translation));
@@ -116,20 +125,25 @@ internal sealed class ResultForm:Form
 }
 internal sealed class Bubble:Form
 {
-    private readonly Image avatar;
+    private Image avatar;
+    internal bool IconFellBack {get;private set;}
     internal Action? CaptureRequested;
     private Point down,position;
     private bool dragging;
     protected override bool ShowWithoutActivation=>true;
     protected override CreateParams CreateParams {get{var p=base.CreateParams;p.ExStyle|=0x08000000|0x00000080;return p;}}
-    internal Bubble(ContextMenuStrip menu)
+    internal Bubble(ContextMenuStrip menu,Settings settings)
     {
-        using var stream=typeof(Bubble).Assembly.GetManifestResourceStream("Bns.App.avatar.png")??throw new InvalidOperationException("找不到人物图标。");
-        using var source=Image.FromStream(stream);avatar=new Bitmap(source);
+        avatar=BubbleIcons.Load(settings.BubbleIconId,settings.BubbleCustomFile,out bool fellBack);IconFellBack=fellBack;
         Text="豆奶剑灵翻译助手";FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;Size=new Size(64,64);AutoScaleMode=AutoScaleMode.None;
         Location=new Point(320,600);BackColor=Color.White;ContextMenuStrip=menu;DoubleBuffered=true;Cursor=Cursors.Hand;
         using var path=new System.Drawing.Drawing2D.GraphicsPath();path.AddEllipse(0,0,64,64);Region=new Region(path);
         var tip=new ToolTip();tip.SetToolTip(this,"点击截图翻译 · 拖动移动 · 右键设置");
+    }
+    internal void ApplyIcon(Settings settings)
+    {
+        var next=BubbleIcons.Load(settings.BubbleIconId,settings.BubbleCustomFile,out bool fellBack);
+        var old=avatar;avatar=next;IconFellBack=fellBack;Invalidate();old.Dispose();
     }
     protected override void WndProc(ref Message m){if(m.Msg==0x21){m.Result=(nint)3;return;}base.WndProc(ref m);}
     protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);if(e.Button==MouseButtons.Left){down=Cursor.Position;position=Location;dragging=false;}}

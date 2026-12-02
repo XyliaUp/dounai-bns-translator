@@ -10,6 +10,8 @@ internal record Settings
     public uint Hotkey {get;init;}=0x77;
     public uint Modifiers {get;init;}=0;
     public int DelayMs {get;init;}=55;
+    public string BubbleIconId {get;init;}=BubbleIconChoice.Default;
+    public string BubbleCustomFile {get;init;}="";
     public ApiOptions Api=>new(BaseUrl,VisionModel,ReplyModel);
     public static readonly string DirectoryPath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"WZ","BNS_Translator");
     public static readonly string FilePath=Path.Combine(DirectoryPath,"settings.json");
@@ -22,7 +24,7 @@ internal record Settings
         Directory.CreateDirectory(DirectoryPath);
         var path=FilePath+".tmp";
         // Explicit whitelist: do not serialize API Key or derived credentials.
-        File.WriteAllText(path,JsonSerializer.Serialize(new {BaseUrl,VisionModel,ReplyModel,RememberKey,Hotkey,Modifiers,DelayMs},new JsonSerializerOptions{WriteIndented=true}));
+        File.WriteAllText(path,JsonSerializer.Serialize(new {BaseUrl,VisionModel,ReplyModel,RememberKey,Hotkey,Modifiers,DelayMs,BubbleIconId,BubbleCustomFile},new JsonSerializerOptions{WriteIndented=true}));
         File.Move(path,FilePath,true);
     }
     internal string CredentialId=>Native.CredentialTarget(ApiClient.Endpoint(BaseUrl));

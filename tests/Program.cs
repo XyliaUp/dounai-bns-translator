@@ -5,6 +5,21 @@ using System.Text.Json;
 int checks=0;
 void Check(bool condition,string message){checks++;if(!condition)throw new Exception(message);}
 void Throws(Action f,string name){checks++;try{f();}catch(ArgumentException){return;}throw new Exception("Expected validation: "+name);}
+// Legacy/unknown selections recover to the original character; image paths cannot escape app storage.
+foreach(var id in new[]{"character","translate","chat","lightning"}){
+    Check(BubbleIconChoice.IsBuiltIn(id),"Known built-in icon");
+    Check(BubbleIconChoice.Normalize(id,null)==id,"Built-in does not require a local file");
+}
+Check(BubbleIconChoice.Normalize(null,null)==BubbleIconChoice.Default,"Legacy settings keep original avatar");
+Check(BubbleIconChoice.Normalize("unknown",null)==BubbleIconChoice.Default,"Unknown icon safely falls back");
+var managedIcon=Guid.NewGuid().ToString("N")+".png";
+Check(BubbleIconChoice.IsManagedFile(managedIcon),"App-generated icon file accepted");
+Check(BubbleIconChoice.Normalize("custom",managedIcon)=="custom","Custom selection survives reload");
+foreach(var path in new string?[]{null,"","avatar.png","../"+managedIcon,"..\\"+managedIcon,"/tmp/"+managedIcon,
+    "C:\\icons\\"+managedIcon,managedIcon+".exe",new string('g',32)+".png",new string('a',32)+".jpg",managedIcon+"\0"}){
+    Check(!BubbleIconChoice.IsManagedFile(path),"Reject arbitrary icon path");
+    Check(BubbleIconChoice.Normalize("custom",path)==BubbleIconChoice.Default,"Missing/invalid custom path recovers");
+}
 // User-defined start keys: preserve full virtual-key values and all supported modifier flags.
 foreach(uint key in new uint[]{0x41,0x30,0x70,0x7B,0x87,0x20,0xBD,0x60})
     for(uint mods=0;mods<8;mods++){HotkeyBinding.Validate(key,mods);Check(true,"Custom key accepted");}
@@ -71,7 +86,48 @@ using(var cancel=new CancellationTokenSource()){
 sent=0;
 await InputRunner.Run(KoreanKeys.Convert("가"),20,()=>true,_=>sent++,CancellationToken.None);
 Check(sent==2,"Each decomposed physical stroke sent once");
-Console.WriteLine($"PASS: {checks} checks (all 11,172 Hangul syllables, known phrases, Shift/space/punctuation, unsafe characters, direct PNG request, reply/context, endpoint validation, API errors)");
+// Release checks use semantic versions, a fixed repository and no translation credentials.
+foreach(var tag in new[]{"v0.3.1","V0.3.1","0.3.1","0.3.1.0"})
+    Check(UpdateClient.TryVersion(tag,out var parsed)&&parsed==new Version(0,3,1,0),"Normalize release version");
+foreach(var tag in new string?[]{null,"","latest","v0.3.1-beta.1","v0.3.1+build","v-1.2.3","https://example.com","v0.3.1/../x"})
+    Check(!UpdateClient.TryVersion(tag,out _),"Reject malformed/prerelease version tag");
+UpdateClient.TryVersion("v0.3.10",out var ten);UpdateClient.TryVersion("v0.3.9",out var nine);
+Check(ten>nine,"Compare numerically, not alphabetically");
+Check(UpdateClient.Normalize(new Version(0,3,1))==new Version(0,3,1,0),"Equal versions do not prompt update");
+UpdateClient.TryVersion("v0.2.5",out var published);
+Check(published<UpdateClient.Normalize(new Version(0,3,1)),"Local preview newer than public release does not downgrade");
+var updateHandler=new UpdateStub();using var updateHttp=new HttpClient(updateHandler);var updates=new UpdateClient(updateHttp);
+var release=await updates.Check(CancellationToken.None);
+Check(release?.Tag=="v0.3.10"&&release.Version==ten,"Read latest stable release");
+Check(release!.Page.AbsoluteUri==UpdateClient.ReleasesPage+"/tag/v0.3.10","Only open the intended repository release");
+Check(updateHandler.Address==UpdateClient.Endpoint&&updateHandler.Method=="GET","Check fixed release endpoint");
+Check(updateHandler.HasUserAgent&&!updateHandler.HasAuthorization&&!updateHandler.HasBody,"No API credentials, image or chat in update request");
+updateHandler.Code=HttpStatusCode.NotFound;Check(await updates.Check(CancellationToken.None) is null,"No releases is not up-to-date");
+foreach(var code in new[]{HttpStatusCode.Forbidden,HttpStatusCode.TooManyRequests,HttpStatusCode.InternalServerError}){
+    updateHandler.Code=code;
+    try{await updates.Check(CancellationToken.None);throw new Exception("Expected update HTTP error");}
+    catch(InvalidOperationException){checks++;}
+}
+updateHandler.Code=HttpStatusCode.OK;
+foreach(var body in new[]{"bad json","{}","[]","{\"tag_name\":\"latest\",\"draft\":false,\"prerelease\":false}"}){
+    updateHandler.Body=body;
+    try{await updates.Check(CancellationToken.None);throw new Exception("Expected update parse error");}
+    catch(InvalidOperationException){checks++;}
+}
+foreach(var body in new[]{"{\"draft\":true}","{\"draft\":false,\"prerelease\":true}"}){
+    updateHandler.Body=body;Check(await updates.Check(CancellationToken.None) is null,"Ignore draft or pre-release");
+}
+using(var cancelled=new CancellationTokenSource()){
+    cancelled.Cancel();
+    try{await updates.Check(cancelled.Token);throw new Exception("Expected update cancellation");}
+    catch(OperationCanceledException){checks++;}
+}
+Console.WriteLine($"PASS: {checks} checks (Korean input/API, icon selection/path safety, update versions/HTTP/parsing/cancellation and credential isolation)");
+if(args.Contains("--check-update-live")){
+    using var liveHttp=new HttpClient{Timeout=TimeSpan.FromSeconds(15)};
+    var live=await new UpdateClient(liveHttp).Check(CancellationToken.None);
+    Console.WriteLine("LIVE UPDATE CHECK: "+(live?.Tag??"no stable release"));
+}
 class Stub:HttpMessageHandler
 {
     public string Body="{}",Request="",Address="";public HttpStatusCode Code=HttpStatusCode.OK;public bool Length;
@@ -79,5 +135,16 @@ class Stub:HttpMessageHandler
         Request=await request.Content!.ReadAsStringAsync(token);Address=request.RequestUri!.ToString();
         var outer=JsonSerializer.Serialize(new {choices=new[]{new {finish_reason=Length?"length":"stop",message=new {content=Body}}}});
         return new HttpResponseMessage(Code){Content=new StringContent(outer)};
+    }
+}
+class UpdateStub:HttpMessageHandler
+{
+    public string Body="{\"tag_name\":\"v0.3.10\",\"draft\":false,\"prerelease\":false,\"html_url\":\"https://example.com/untrusted\"}";
+    public HttpStatusCode Code=HttpStatusCode.OK;
+    public string Address="",Method="";public bool HasUserAgent,HasAuthorization,HasBody;
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token){
+        token.ThrowIfCancellationRequested();Address=request.RequestUri!.AbsoluteUri;Method=request.Method.Method;
+        HasUserAgent=request.Headers.UserAgent.Any();HasAuthorization=request.Headers.Authorization is not null;HasBody=request.Content is not null;
+        return Task.FromResult(new HttpResponseMessage(Code){Content=new StringContent(Body)});
     }
 }
