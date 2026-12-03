@@ -2,6 +2,12 @@ namespace Bns.Core;
 
 public static class HotkeyBinding
 {
+    public static void ValidatePair(uint input,uint inputModifiers,uint capture,uint captureModifiers)
+    {
+        Validate(input,inputModifiers);Validate(capture,captureModifiers);
+        if(input==capture&&inputModifiers==captureModifiers)
+            throw new ArgumentException("截图快捷键不能与输入启动键相同，请选择不同的按键或组合。");
+    }
     // RegisterHotKey flags: Alt=1, Control=2, Shift=4.
     public static void Validate(uint key,uint modifiers)
     {

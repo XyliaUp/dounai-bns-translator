@@ -9,9 +9,12 @@ internal record Settings
     public bool RememberKey {get;init;}=true;
     public uint Hotkey {get;init;}=0x77;
     public uint Modifiers {get;init;}=0;
+    public uint CaptureHotkey {get;init;}=0x78;
+    public uint CaptureModifiers {get;init;}=0;
     public int DelayMs {get;init;}=55;
     public string BubbleIconId {get;init;}=BubbleIconChoice.Default;
     public string BubbleCustomFile {get;init;}="";
+    public string ReplyToneId {get;init;}=ReplyTones.Polite;
     public ApiOptions Api=>new(BaseUrl,VisionModel,ReplyModel);
     public static readonly string DirectoryPath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"WZ","BNS_Translator");
     public static readonly string FilePath=Path.Combine(DirectoryPath,"settings.json");
@@ -24,7 +27,7 @@ internal record Settings
         Directory.CreateDirectory(DirectoryPath);
         var path=FilePath+".tmp";
         // Explicit whitelist: do not serialize API Key or derived credentials.
-        File.WriteAllText(path,JsonSerializer.Serialize(new {BaseUrl,VisionModel,ReplyModel,RememberKey,Hotkey,Modifiers,DelayMs,BubbleIconId,BubbleCustomFile},new JsonSerializerOptions{WriteIndented=true}));
+        File.WriteAllText(path,JsonSerializer.Serialize(new {BaseUrl,VisionModel,ReplyModel,RememberKey,Hotkey,Modifiers,CaptureHotkey,CaptureModifiers,DelayMs,BubbleIconId,BubbleCustomFile,ReplyToneId},new JsonSerializerOptions{WriteIndented=true}));
         File.Move(path,FilePath,true);
     }
     internal string CredentialId=>Native.CredentialTarget(ApiClient.Endpoint(BaseUrl));

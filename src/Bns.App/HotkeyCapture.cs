@@ -14,10 +14,16 @@ internal sealed class HotkeyCapture:TextBox
     }
     internal void SetBinding(uint key,uint modifiers)
     {
-        VirtualKey=key;HotkeyModifiers=modifiers;Text=Describe(key,modifiers);
+        VirtualKey=key;HotkeyModifiers=modifiers;Text=Describe(key,modifiers);SelectionStart=0;SelectionLength=0;
     }
     internal static string Describe(uint key,uint modifiers)=>
-        ((modifiers&2)!=0?"Ctrl+":"")+((modifiers&1)!=0?"Alt+":"")+((modifiers&4)!=0?"Shift+":"")+((Keys)key).ToString();
+        ((modifiers&2)!=0?"Ctrl+":"")+((modifiers&1)!=0?"Alt+":"")+((modifiers&4)!=0?"Shift+":"")+KeyName(key);
+    private static string KeyName(uint key)=>key switch{
+        0xBA=>";",0xBB=>"=",0xBC=>",",0xBD=>"-",0xBE=>".",0xBF=>"/",0xC0=>"`",
+        0xDB=>"[",0xDC=>"\\",0xDD=>"]",0xDE=>"'",0xE2=>"\\",
+        >=0x30 and <=0x39=>((char)key).ToString(),
+        _=>((Keys)key).ToString()
+    };
     protected override bool ProcessCmdKey(ref Message msg,Keys keyData)
     {
         // Keep ordinary Tab available for keyboard navigation; combinations can use Tab.

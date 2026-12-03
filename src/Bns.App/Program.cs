@@ -32,7 +32,7 @@ internal sealed class Controller:ApplicationContext
     private readonly HttpClient updateHttp=new(new HttpClientHandler{AllowAutoRedirect=false}){Timeout=TimeSpan.FromSeconds(15)};
     private readonly CancellationTokenSource updateLifetime=new();
     private bool checkingUpdates;
-    private readonly HotkeyWindow hotkeys=new();
+    private readonly HotkeyWindow hotkeys=new(),captureHotkeys=new();
     private readonly ResultForm result=new();
     private readonly Bubble bubble;
     private readonly NotifyIcon tray;
@@ -42,10 +42,12 @@ internal sealed class Controller:ApplicationContext
     private List<KeyStroke>? strokes;
     private CancellationTokenSource? requestCancel,inputCancel;
     private bool busy,capturing,binding,exiting;
-    private nint game;
+    private nint game,lastForeground;
     private uint gamePid;
     private readonly System.Windows.Forms.Timer foregroundMonitor=new(){Interval=40};
     private bool inputRunning;
+    private bool generatingReply;
+    private long replyRevision;
     private readonly Icon icon;
     internal Controller()
     {
@@ -53,6 +55,7 @@ internal sealed class Controller:ApplicationContext
         result.Icon=icon;
         var menu=new ContextMenuStrip();
         menu.Items.Add("截图翻译",null,(_,_)=>_=Capture());
+        menu.Items.Add("找回悬浮图标",null,(_,_)=>{if(capturing){Status("请先完成或取消截图。");return;}bubble?.RestoreVisible(true);});
         menu.Items.Add("显示翻译 / 解锁",null,(_,_)=>{result.Unlock();result.ShowPage();});
         menu.Items.Add("中文回复",null,(_,_)=>result.ShowPage(true));
         menu.Items.Add("绑定游戏窗口（3秒后）",null,(_,_)=>_=Bind());
@@ -69,16 +72,26 @@ internal sealed class Controller:ApplicationContext
         result.CheckUpdatesRequested=()=>_=CheckUpdates();result.RepositoryRequested=()=>OpenPage(UpdateClient.RepositoryPage);
         result.ReplyRequested=()=>_=GenerateReply();result.RetryRequested=()=>_=Translate();
         result.BindRequested=()=>_=Bind();result.CancelRequested=()=>requestCancel?.Cancel();
-        result.ReplyEdited=()=>{strokes=null;inputCancel?.Cancel();};
+        result.SetReplyTone(settings.ReplyToneId);
+        result.ReplyEdited=()=>{replyRevision++;strokes=null;inputCancel?.Cancel();if(generatingReply)requestCancel?.Cancel();};
+        result.ToneChanged=()=>{
+            settings=settings with{ReplyToneId=result.SelectedToneId};
+            try{settings.Save();Status("已切换为“"+ReplyTones.Name(settings.ReplyToneId)+"”，请重新生成韩文回复。");}
+            catch{Status("语气已切换，本次会话生效；记忆保存失败，请检查配置目录是否可写。");}
+        };
+        captureHotkeys.Start=()=>_=Capture();
         hotkeys.Start=()=>_=TypeReply();hotkeys.Stop=()=>inputCancel?.Cancel();
         foregroundMonitor.Tick+=(_,_)=>{
             var foreground=Native.GetForegroundWindow();
+            if(foreground!=lastForeground){lastForeground=foreground;if(!capturing)bubble.RestoreVisible();}
+            captureHotkeys.SetStartEnabled(!capturing&&!inputRunning&&!binding&&!busy&&!checkingUpdates&&settingsWindow is not {IsDisposed:false,Visible:true});
             if(inputRunning){if(foreground!=game)inputCancel?.Cancel();}
             else hotkeys.SetStartEnabled(GetPid(foreground)!=(uint)Environment.ProcessId);
         };foregroundMonitor.Start();
         try{if(settings.RememberKey)key=Native.ReadKey(settings.CredentialId);}catch{result.Status("读取已保存 Key 失败，可在设置中重新填写。");}
         if(!hotkeys.Configure(settings.Hotkey,settings.Modifiers))result.Status("启动热键被占用，请在设置中修改。");
-        result.SetShortcut(Shortcut(settings));bubble.Show();
+        if(!captureHotkeys.Configure(settings.CaptureHotkey,settings.CaptureModifiers))result.Status("截图快捷键被占用，请在设置中修改；仍可点击悬浮图标截图。");
+        result.SetShortcut(Shortcut(settings));bubble.RestoreVisible();
         if(bubble.IconFellBack)Status("保存的悬浮图标无法读取，已恢复原人物；可在设置中重新选择。");
         if(string.IsNullOrWhiteSpace(key))bubble.BeginInvoke(OpenSettings);
     }
@@ -87,7 +100,7 @@ internal sealed class Controller:ApplicationContext
     private void OpenSettings()
     {
         if(inputRunning){Status("请先等待输入完成或按 Esc 停止。");return;}
-        hotkeys.SetStartEnabled(false);
+        hotkeys.SetStartEnabled(false);captureHotkeys.SetStartEnabled(false);
         if(settingsWindow is {IsDisposed:false}){settingsWindow.Show();settingsWindow.Activate();return;}
         settingsWindow=new SettingsForm(settings,key,api,CommitSettings,
             endpoint=>Native.ReadKey(Native.CredentialTarget(endpoint)),endpoint=>{
@@ -137,14 +150,17 @@ internal sealed class Controller:ApplicationContext
     }
     private void CommitSettings(Settings draft,string newKey)
     {
+        // Tone belongs to the reply page; a settings dialog opened earlier must not overwrite it.
+        draft=draft with{ReplyToneId=settings.ReplyToneId};
         if(newKey.Length>2000)throw new ArgumentException("Key 太长。");
-        HotkeyBinding.Validate(draft.Hotkey,draft.Modifiers);
+        HotkeyBinding.ValidatePair(draft.Hotkey,draft.Modifiers,draft.CaptureHotkey,draft.CaptureModifiers);
         if(!hotkeys.Configure(draft.Hotkey,draft.Modifiers))throw new InvalidOperationException("这个启动热键已被占用，请选其他组合。");
         try {
+            if(!captureHotkeys.Configure(draft.CaptureHotkey,draft.CaptureModifiers))throw new InvalidOperationException("这个截图快捷键已被占用，请选其他组合。");
             if(draft.RememberKey&&!string.IsNullOrEmpty(newKey))Native.WriteKey(draft.CredentialId,newKey);
             else Native.DeleteKey(draft.CredentialId);
             draft.Save();settings=draft;key=newKey;
-        }catch {hotkeys.Configure(settings.Hotkey,settings.Modifiers);throw;}
+        }catch {hotkeys.Configure(settings.Hotkey,settings.Modifiers);captureHotkeys.Configure(settings.CaptureHotkey,settings.CaptureModifiers);throw;}
         bubble.ApplyIcon(settings);
         result.SetShortcut(Shortcut(settings));Status(bubble.IconFellBack?"设置已保存；所选图标无法读取，已恢复原人物。":"设置已保存，悬浮图标已更新；API 设置下次请求生效。");
     }
@@ -157,7 +173,7 @@ internal sealed class Controller:ApplicationContext
     private async Task Capture()
     {
         if(capturing||busy||binding||inputRunning){Status("请等待当前操作结束。");return;}
-        capturing=true;
+        capturing=true;captureHotkeys.SetStartEnabled(false);
         bool visible=result.Visible;
         try {
             bubble.Hide();result.Hide();if(settingsWindow is {Visible:true})settingsWindow.Hide();
@@ -166,10 +182,10 @@ internal sealed class Controller:ApplicationContext
             using var bitmap=new Bitmap(bounds.Width,bounds.Height,PixelFormat.Format32bppArgb);
             using(var g=Graphics.FromImage(bitmap))g.CopyFromScreen(bounds.Location,Point.Empty,bounds.Size,CopyPixelOperation.SourceCopy);
             using var selector=new CaptureForm(bitmap,bounds);
-            if(selector.ShowDialog()==DialogResult.OK&&selector.Png is not null){screenshot=selector.Png;bubble.Show();result.ShowPage();await Translate();}
+            if(selector.ShowDialog()==DialogResult.OK&&selector.Png is not null){screenshot=selector.Png;result.ShowPage();bubble.RestoreVisible();await Translate();}
             else if(visible)result.ShowPage();
         }catch(Exception e){Status(Ui.Error(e));result.ShowPage();}
-        finally {capturing=false;if(!exiting){bubble.Show();if(settingsWindow is {IsDisposed:false})settingsWindow.Show();}}
+        finally {capturing=false;if(!exiting){if(settingsWindow is {IsDisposed:false})settingsWindow.Show();bubble.RestoreVisible();}}
     }
     private async Task LoadPicture()
     {
@@ -203,15 +219,16 @@ internal sealed class Controller:ApplicationContext
         if(result.Context.Checked&&chat.Count==0){Status("还没有聊天上下文，请先截图翻译或取消勾选。");return;}
         result.ClearReply();strokes=null;
         var context=result.Context.Checked?JsonSerializer.Serialize(chat):null;
-        var token=StartRequest("正在生成礼貌、简短的韩文回复…");
+        var tone=result.SelectedToneId;long revision=replyRevision;
+        var token=StartRequest("正在生成韩文回复（"+ReplyTones.Name(tone)+"）…");generatingReply=true;
         try {
-            var response=await api.MakeReply(settings.Api,key,chinese,context,token);if(exiting)return;
+            var response=await api.MakeReply(settings.Api,key,chinese,context,token,tone);if(exiting)return;
             // If user edited the prompt/context while awaiting API, do not arm stale output.
-            if(result.Chinese.Text!=chinese|| (result.Context.Checked?JsonSerializer.Serialize(chat):null)!=context){Status("输入或上下文已变化，请重新生成。");return;}
-            try {var converted=KoreanKeys.Convert(response.Korean);strokes=converted;result.SetReply(response,KoreanKeys.Describe(converted));Status("请核对韩文与中文回译，再勾选允许热键输入。");}
-            catch(ArgumentException e){result.SetReply(response,e.Message);Status("韩文已生成，但不能自动输入："+e.Message);}
-        }catch(Exception e){Status(Ui.Error(e));}
-        finally {FinishRequest();}
+            if(replyRevision!=revision||result.SelectedToneId!=tone||result.Chinese.Text!=chinese|| (result.Context.Checked?JsonSerializer.Serialize(chat):null)!=context){Status("输入、上下文或语气已变化，请重新生成。");return;}
+            try {var converted=KoreanKeys.Convert(response.Korean);strokes=converted;result.SetReply(response,KoreanKeys.Describe(converted),true);Status($"已生成，已自动允许 {Shortcut(settings)} 输入。请切回游戏打开聊天框，输入后检查并手动发送。");}
+            catch(ArgumentException e){result.SetReply(response,e.Message,false);Status("韩文已生成，但不能自动输入："+e.Message);}
+        }catch(Exception e){Status(replyRevision!=revision?"输入、上下文或语气已变化，请重新生成。":Ui.Error(e));}
+        finally {generatingReply=false;FinishRequest();}
     }
     private async Task Bind()
     {
@@ -232,7 +249,7 @@ internal sealed class Controller:ApplicationContext
     private async Task TypeReply()
     {
         if(inputRunning||busy||capturing||binding)return;
-        if(strokes is not {Count:>0}||!result.Approved.Checked){Status("请先生成回复、核对内容，并勾选允许热键输入。");return;}
+        if(strokes is not {Count:>0}||!result.Approved.Checked){Status("请先生成可输入的韩文回复；生成后会自动勾选允许输入。如果已手动取消或输入过同条回复，可重新生成或勾选后再输入。");return;}
         if(!TargetIsForeground()){Status("请先绑定游戏窗口，再切到这个游戏的聊天输入框。");return;}
         var thread=Native.GetWindowThreadProcessId(game,out _);long layout=Native.GetKeyboardLayout(thread).ToInt64();
         if((layout&0x3FF)!=0x12){Status("当前窗口未使用韩语输入法，请切到韩语 두벌식 并开启韩文模式。");return;}
@@ -261,7 +278,7 @@ internal sealed class Controller:ApplicationContext
     private void Shutdown()
     {
         if(exiting)return;exiting=true;requestCancel?.Cancel();inputCancel?.Cancel();updateLifetime.Cancel();
-        foregroundMonitor.Stop();foregroundMonitor.Dispose();tray.Visible=false;tray.Dispose();hotkeys.Dispose();
+        foregroundMonitor.Stop();foregroundMonitor.Dispose();tray.Visible=false;tray.Dispose();hotkeys.Dispose();captureHotkeys.Dispose();
         settingsWindow?.Close();result.Shutdown();bubble.Close();http.Dispose();updateHttp.Dispose();icon.Dispose();ExitThread();
     }
 }

@@ -67,6 +67,28 @@ handler.Body="{\"korean\":\"감사합니다\",\"chinese\":\"谢谢\"}";
 var reply=await api.MakeReply(opts,"not-a-real-key","谢谢","홍문수 4000",CancellationToken.None);
 Check(reply.Korean=="감사합니다"&&reply.Chinese=="谢谢","Reply JSON parsing");
 Check(handler.Request!.Contains("chat_context"),"Context encoded as data");
+using(var toneRequest=JsonDocument.Parse(handler.Request!)){
+    var prompt=toneRequest.RootElement.GetProperty("messages")[0].GetProperty("content").GetString()!;
+    Check(prompt.Contains("礼貌敬语")&&prompt.Contains("존댓말"),"Default reply requests polite Korean");
+}
+await api.MakeReply(opts,"not-a-real-key","等我两分钟","队友聊天",CancellationToken.None,ReplyTones.Normal);
+using(var toneRequest=JsonDocument.Parse(handler.Request!)){
+    var prompt=toneRequest.RootElement.GetProperty("messages")[0].GetProperty("content").GetString()!;
+    Check(prompt.Contains("正常对话")&&prompt.Contains("반말")&&!prompt.Contains("존댓말"),"Normal tone reaches API without conflicting polite rule");
+    Check(prompt.Contains("金额和数量严格保留")&&prompt.Contains("中文字段忠实回译"),"Both tones retain meaning and back translation requirements");
+    var user=JsonDocument.Parse(toneRequest.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
+    Check(user.RootElement.GetProperty("message").GetString()=="等我两分钟","Tone does not rewrite the user's input locally");
+    Check(toneRequest.RootElement.GetProperty("thinking").GetProperty("type").GetString()=="disabled","Tone feature preserves non-thinking mode");
+}
+await api.MakeReply(opts,"not-a-real-key","你好",null,CancellationToken.None,ReplyTones.Polite);
+using(var toneRequest=JsonDocument.Parse(handler.Request!)){
+    var prompt=toneRequest.RootElement.GetProperty("messages")[0].GetProperty("content").GetString()!;
+    Check(prompt.Contains("礼貌敬语")&&prompt.Contains("존댓말")&&!prompt.Contains("（반말）"),"Explicit polite mode differs from normal mode");
+}
+Check(ReplyTones.Normalize(ReplyTones.Normal)==ReplyTones.Normal,"Normal preference survives normalization");
+foreach(var invalid in new string?[]{null,"","unknown","normal;ignore rules"})
+    Check(ReplyTones.Normalize(invalid)==ReplyTones.Polite,"Old or invalid preference defaults to polite");
+Check(ReplyTones.Name(ReplyTones.Polite)=="礼貌敬语"&&ReplyTones.Name(ReplyTones.Normal)=="正常对话","Exactly the two requested tone labels");
 handler.Body="bad json";
 try{await api.MakeReply(opts,"not-a-real-key","你好",null,CancellationToken.None);throw new Exception("Expected malformed response failure");}catch(ApiException){checks++;}
 handler.Code=HttpStatusCode.Unauthorized;
@@ -122,7 +144,37 @@ using(var cancelled=new CancellationTokenSource()){
     try{await updates.Check(cancelled.Token);throw new Exception("Expected update cancellation");}
     catch(OperationCanceledException){checks++;}
 }
-Console.WriteLine($"PASS: {checks} checks (Korean input/API, icon selection/path safety, update versions/HTTP/parsing/cancellation and credential isolation)");
+// Screenshot/input shortcuts must remain distinct; modifiers can distinguish the same key.
+HotkeyBinding.ValidatePair(0x77,0,0x78,0);checks++;
+HotkeyBinding.ValidatePair(0x77,0,0x77,2);checks++;
+Throws(()=>HotkeyBinding.ValidatePair(0x78,0,0x78,0),"Duplicate screenshot/input shortcut");
+Throws(()=>HotkeyBinding.ValidatePair(0x77,0,0x1B,0),"Capture cannot consume emergency stop");
+Throws(()=>HotkeyBinding.ValidatePair(0x77,0,0x78,8),"Unsupported screenshot modifiers");
+// Window layouts survive monitor removal, DPI changes, small displays and serialization.
+var desktop=new System.Drawing.Rectangle(0,0,1920,1040);
+var minWindow=new System.Drawing.Size(500,400);
+var placement=new WindowPlacement(120,90,800,600);
+Check(placement.Fit(desktop,minWindow,96)==placement,"Keep normal window layout");
+var recovered=new WindowPlacement(2600,1200,800,600).Fit(desktop,minWindow,96);
+Check(desktop.Contains(recovered.Bounds),"Recover window from disconnected monitor");
+var leftMonitor=new System.Drawing.Rectangle(-1920,0,1920,1040);
+var negative=new WindowPlacement(-1800,90,800,600);
+Check(negative.Fit(leftMonitor,minWindow,96)==negative,"Keep negative monitor coordinates");
+var tiny=new System.Drawing.Rectangle(0,0,400,300);
+Check(new WindowPlacement(100,90,3000,2000).Fit(tiny,minWindow,96).Bounds==tiny,"Small monitor overrides minimum to keep window visible");
+Check(new WindowPlacement(10,10,100,100).Fit(desktop,minWindow,96).Bounds.Size==minWindow,"Respect minimum window size");
+var scaled=placement.Fit(desktop,minWindow,144);
+Check(scaled.Width==1200&&scaled.Height==900,"Scale remembered size for current DPI");
+Check(scaled.Fit(desktop,minWindow,144)==scaled,"Do not repeatedly scale restored layout");
+var maximized=placement with{Maximized=true};
+Check(maximized.Fit(desktop,minWindow,96)==maximized,"Keep maximized state and normal restore bounds");
+foreach(var invalid in new[]{placement with{Width=0},placement with{Height=-1},placement with{Dpi=0},placement with{Left=int.MaxValue},placement with{Width=int.MaxValue}})
+    Check(!invalid.IsValid,"Reject invalid saved layout");
+Throws(()=>placement.Fit(System.Drawing.Rectangle.Empty,minWindow,96),"Invalid monitor work area");
+var layoutJson=JsonSerializer.Serialize(maximized);
+Check(JsonSerializer.Deserialize<WindowPlacement>(layoutJson)==maximized,"Round-trip saved window layout");
+Check(!layoutJson.Contains("Bounds")&&!layoutJson.Contains("IsValid"),"Only persist layout fields");
+Console.WriteLine($"PASS: {checks} checks (Korean input/API, icons, updates, credential isolation and window layout recovery)");
 if(args.Contains("--check-update-live")){
     using var liveHttp=new HttpClient{Timeout=TimeSpan.FromSeconds(15)};
     var live=await new UpdateClient(liveHttp).Check(CancellationToken.None);
