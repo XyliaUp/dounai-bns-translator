@@ -1,5 +1,8 @@
 using Bns.Core;
+using Bns.Memory;
+using System.Buffers.Binary;
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 int checks=0;
@@ -174,7 +177,117 @@ Throws(()=>placement.Fit(System.Drawing.Rectangle.Empty,minWindow,96),"Invalid m
 var layoutJson=JsonSerializer.Serialize(maximized);
 Check(JsonSerializer.Deserialize<WindowPlacement>(layoutJson)==maximized,"Round-trip saved window layout");
 Check(!layoutJson.Contains("Bounds")&&!layoutJson.Contains("IsValid"),"Only persist layout fields");
-Console.WriteLine($"PASS: {checks} checks (Korean input/API, icons, updates, credential isolation and window layout recovery)");
+// MemoryEditLib: RIP-relative target, wildcard search, std::wstring (SSO + heap), World+1752 std::vector<ChatHistory*>, ring buffer wrap-around.
+Check(HexHelper.CalculateTarget(unchecked((nint)0x140001000),0x100,7)==unchecked((nint)0x140001107),"RIP-relative target calculation");
+{
+    var mem=new FakeMemoryReader();
+    const nint worldAddr=0x100000;
+    const nint vecBufAddr=0x200000;
+    const nint tab1Addr=0x300000;
+    const nint tab2Addr=0x400000;
+    const nint heapStr1=0x500000;
+    const nint heapStr2=0x510000;
+    const nint heapStr3=0x520000;
+    const nint heapStr4=0x530000;
+    const nint heapStr5=0x540000;
+    const nint heapStr6=0x550000;
+    const nint heapStr7=0x560000;
+    const nint heapStr8=0x570000;
+    const nint heapStr9=0x580000;
+    const nint heapStr10=0x590000;
+    const nint heapStr11=0x5A0000;
+
+    var layout=ChatHistoryLayout.BnsrUe4;
+    Check(layout.OffsetBufferBottom==0x10680&&layout.OffsetName==0x10B30&&layout.OffsetNotReadCount==0x10B9A&&layout.OffsetTabOrder==0x10B9C,"Derived UE4 layout offsets");
+    Check(ChatHistoryLayout.Legacy.OffsetBufferBottom==0xBB80&&ChatHistoryLayout.Legacy.OffsetName==0xBFF0&&ChatHistoryLayout.Legacy.OffsetNotReadCount==0xC056&&ChatHistoryLayout.Legacy.OffsetTabOrder==0xC058,"Derived legacy layout offsets");
+
+    // World + 1752 (0x6D8): std::vector<ChatHistory*> with 2 tabs
+    mem.WriteInt64(worldAddr+1752,vecBufAddr);
+    mem.WriteInt64(worldAddr+1752+8,vecBufAddr+16);
+    mem.WriteInt64(vecBufAddr,tab1Addr);
+    mem.WriteInt64(vecBufAddr+8,tab2Addr);
+
+    // Tab 1: normal non-wrapped ring buffer (top=1 oldest, bottom=2 newest inclusive -> slots 1, 2)
+    mem.WriteChatMessage(tab1Addr+1*layout.ChatMessageSize,
+        text:"안녕하세요 홍문수 4000 ㅅㅅ",textHeap:heapStr1,
+        name:"딜리",nameHeap:heapStr2,
+        chatName:"일반",chatNameHeap:heapStr3,
+        extra:"extra-long-metadata-payload",extraHeap:heapStr4,
+        worldId:2501,channelType:5,from:0x1122334455667788UL,receivedTime:1796751426L,language:1);
+    mem.WriteChatMessage(tab1Addr+2*layout.ChatMessageSize,
+        text:"짧은글",textHeap:heapStr5,
+        name:"豆奶",nameHeap:heapStr6,
+        chatName:"",chatNameHeap:0,
+        extra:"",extraHeap:0,
+        worldId:2501,channelType:7,from:42UL,receivedTime:1796751430L,language:2);
+    mem.WriteInt32(tab1Addr+layout.OffsetBufferBottom,2);
+    mem.WriteInt32(tab1Addr+layout.OffsetBufferTop,1);
+    mem.WriteInt32(tab1Addr+layout.OffsetType,2);
+    mem.WriteStdWString(tab1Addr+layout.OffsetName,"全体",0);
+    mem.WriteByte(tab1Addr+layout.OffsetSearchFilter+3,1);
+    mem.WriteInt16(tab1Addr+layout.OffsetNotReadCount,4);
+    mem.WriteInt32(tab1Addr+layout.OffsetTabOrder,0);
+
+    // Tab 2: wrapped ring buffer (top=599 oldest, bottom=0 newest inclusive -> slots 599, 0)
+    mem.WriteChatMessage(tab2Addr+599*layout.ChatMessageSize,
+        text:"wrapped-oldest-message-long",textHeap:heapStr7,
+        name:"P1",nameHeap:heapStr8,
+        chatName:"파티",chatNameHeap:heapStr9,
+        extra:"",extraHeap:0,
+        worldId:2501,channelType:9,from:1001UL,receivedTime:100L,language:1);
+    mem.WriteChatMessage(tab2Addr+0*layout.ChatMessageSize,
+        text:"newest",textHeap:heapStr10,
+        name:"P2",nameHeap:heapStr11,
+        chatName:"파티",chatNameHeap:heapStr9,
+        extra:"",extraHeap:0,
+        worldId:2501,channelType:9,from:1002UL,receivedTime:200L,language:1);
+    mem.WriteInt32(tab2Addr+layout.OffsetBufferBottom,0);
+    mem.WriteInt32(tab2Addr+layout.OffsetBufferTop,599);
+    mem.WriteInt32(tab2Addr+layout.OffsetType,3);
+    mem.WriteStdWString(tab2Addr+layout.OffsetName,"파티",0);
+    mem.WriteInt16(tab2Addr+layout.OffsetNotReadCount,0);
+    mem.WriteInt32(tab2Addr+layout.OffsetTabOrder,1);
+
+    Check(ChatHistoryReader.DetectLayout(mem,worldAddr).ChannelOptionCount==74,"Auto-detect baseline channel count");
+    var histories=ChatHistoryReader.ReadChatHistoryList(mem,worldAddr);
+    Check(histories.Count==2,"Read 2 ChatHistory tabs from World+1752");
+    var t1=histories[0];
+    Check(t1.Name=="全体"&&t1.Type==2&&t1.NotReadCount==4&&t1.TabOrder==0&&t1.SearchFilter[3]&&!t1.SearchFilter[0],"Tab 1 metadata fields");
+    Check(t1.Messages.Count==2,"Tab 1 non-wrapped message count");
+    Check(t1.Messages[0].Text=="안녕하세요 홍문수 4000 ㅅㅅ"&&t1.Messages[0].Name=="딜리"&&t1.Messages[0].ChatName=="일반"&&t1.Messages[0].Extra=="extra-long-metadata-payload","Tab 1 msg 0 FStrings");
+    Check(t1.Messages[0].WorldId==2501&&t1.Messages[0].ChannelType==GameMessageCategoryType.ChatOne&&t1.Messages[0].From==0x1122334455667788UL&&t1.Messages[0].ReceivedTime==1796751426L&&t1.Messages[0].Language==1,"Tab 1 msg 0 scalar fields");
+    Check(t1.Messages[1].Text=="짧은글"&&t1.Messages[1].Name=="豆奶"&&t1.Messages[1].ChannelType==GameMessageCategoryType.ChatWorld,"Tab 1 msg 1 FStrings");
+    Check(Enum.GetValues<GameMessageCategoryType>().Length==74&&(int)GameMessageCategoryType.ChatPartySearch==11&&(int)GameMessageCategoryType.CombatPower==73,"GameMessageCategoryType enum values");
+
+    var t2=histories[1];
+    Check(t2.Name=="파티"&&t2.TabOrder==1&&t2.Messages.Count==2,"Tab 2 wrapped ring buffer count");
+    Check(t2.Messages[0].Text=="wrapped-oldest-message-long"&&t2.Messages[0].ReceivedTime==100L,"Tab 2 wrapped oldest slot 599 first");
+    Check(t2.Messages[1].Text=="newest"&&t2.Messages[1].ReceivedTime==200L,"Tab 2 wrapped newest slot 0 second");
+}
+// ChatSourceModes normalization and mutually exclusive mode checks + text-only TranslateTexts.
+Check(ChatSourceModes.Normalize(ChatSourceModes.Memory)==ChatSourceModes.Memory&&ChatSourceModes.IsMemory(ChatSourceModes.Memory),"Memory mode recognized");
+foreach(var mode in new string?[]{null,"",ChatSourceModes.Api,"unknown"})
+    Check(ChatSourceModes.Normalize(mode)==ChatSourceModes.Api&&!ChatSourceModes.IsMemory(mode),"Default/invalid mode falls back to API");
+Check(ChatSourceModes.Name(ChatSourceModes.Api)=="截图 API"&&ChatSourceModes.Name(ChatSourceModes.Memory)=="内存直读","Mode labels");
+handler.Code=HttpStatusCode.OK;handler.Length=false;
+handler.Body="{\"messages\":[{\"source\":\"[일반] 딜리: 홍문수 4000 ㅅㅅ\",\"translation\":\"[普通] 딜리: 收洪门水 4000\"}]}";
+var manySources=Enumerable.Range(1,120).Select(i=>$"msg-{i}").ToList();
+await api.TranslateTexts(opts,"not-a-real-key",manySources,CancellationToken.None);
+Check(handler.Request!.Contains("msg-120")&&!handler.Request.Contains("\"msg-1\""),"TranslateTexts sends latest 100 messages");
+var memTranslated=await api.TranslateTexts(opts,"not-a-real-key",["[일반] 딜리: 홍문수 4000 ㅅㅅ"],CancellationToken.None);
+Check(memTranslated.Count==1&&memTranslated[0].Translation.Contains("洪门水"),"Text-only translation for memory-read chat");
+{
+    var badFStr=new byte[16];
+    BinaryPrimitives.WriteInt64LittleEndian(badFStr.AsSpan(0,8),0x100);
+    BinaryPrimitives.WriteInt32LittleEndian(badFStr.AsSpan(8,4),5);
+    BinaryPrimitives.WriteInt32LittleEndian(badFStr.AsSpan(12,4),5);
+    Check(ChatHistoryReader.ReadFString(new FakeMemoryReader(),badFStr)=="","Reject non-user-space FString pointer");
+}
+// BNS rich-text markup stripping (item links, font tags, icons, HTML entities) while preserving normal text.
+Check(ChatTextCleaner.Clean("<link id='item-name:1267b5.1.0' name=\"00008130.UI.Hypertext_Item_Grade1\"><font name=\"00008130.Program.Fontset_ItemGrade_5\">+3 자운 신공패</font></font></link>")=="+3 자운 신공패","Strip item link and font tags");
+Check(ChatTextCleaner.Clean("팔아요 <image path=\"00009076.Icon\"/><br/> 5000금 &amp; 흥정가능")=="팔아요 5000금 & 흥정가능","Strip image/br tags and decode entities");
+Check(ChatTextCleaner.Clean("gg <3 1 < 2")=="gg <3 1 < 2","Preserve non-tag angle brackets");
+Console.WriteLine($"PASS: {checks} checks (Korean input/API, icons, updates, credential isolation, window layout recovery and Bns.Memory chat reader)");
 if(args.Contains("--check-update-live")){
     using var liveHttp=new HttpClient{Timeout=TimeSpan.FromSeconds(15)};
     var live=await new UpdateClient(liveHttp).Check(CancellationToken.None);
@@ -199,4 +312,68 @@ class UpdateStub:HttpMessageHandler
         HasUserAgent=request.Headers.UserAgent.Any();HasAuthorization=request.Headers.Authorization is not null;HasBody=request.Content is not null;
         return Task.FromResult(new HttpResponseMessage(Code){Content=new StringContent(Body)});
     }
+}
+class FakeMemoryReader:IMemoryReader
+{
+    private readonly Dictionary<long,byte> _mem=[];
+    public void WriteByte(nint addr,byte v)=>_mem[addr]=v;
+    public void WriteBytes(nint addr,ReadOnlySpan<byte> data){for(int i=0;i<data.Length;i++)_mem[addr+i]=data[i];}
+    public void WriteInt16(nint addr,short v){Span<byte> b=stackalloc byte[2];BinaryPrimitives.WriteInt16LittleEndian(b,v);WriteBytes(addr,b);}
+    public void WriteInt32(nint addr,int v){Span<byte> b=stackalloc byte[4];BinaryPrimitives.WriteInt32LittleEndian(b,v);WriteBytes(addr,b);}
+    public void WriteInt64(nint addr,long v){Span<byte> b=stackalloc byte[8];BinaryPrimitives.WriteInt64LittleEndian(b,v);WriteBytes(addr,b);}
+    public void WriteUInt64(nint addr,ulong v){Span<byte> b=stackalloc byte[8];BinaryPrimitives.WriteUInt64LittleEndian(b,v);WriteBytes(addr,b);}
+    public void WriteStdWString(nint addr,string text,nint heapAddr)
+    {
+        byte[] bytes=Encoding.Unicode.GetBytes(text+"\0");
+        if(text.Length<=7&&heapAddr==0){
+            WriteBytes(addr,bytes);
+            WriteUInt64(addr+0x10,(ulong)text.Length);
+            WriteUInt64(addr+0x18,7);
+        }else{
+            WriteBytes(heapAddr,bytes);
+            WriteInt64(addr,heapAddr);
+            WriteUInt64(addr+0x10,(ulong)text.Length);
+            WriteUInt64(addr+0x18,(ulong)Math.Max(15,text.Length));
+        }
+    }
+    public void WriteFString(nint addr,string text,nint heapAddr)
+    {
+        if(string.IsNullOrEmpty(text)||heapAddr==0){WriteInt64(addr,0);WriteInt32(addr+8,0);WriteInt32(addr+12,0);return;}
+        byte[] bytes=Encoding.Unicode.GetBytes(text+"\0");
+        WriteBytes(heapAddr,bytes);
+        WriteInt64(addr,heapAddr);
+        WriteInt32(addr+8,text.Length+1);
+        WriteInt32(addr+12,text.Length+1);
+    }
+    public void WriteChatMessage(nint addr,string text,nint textHeap,string name,nint nameHeap,string chatName,nint chatNameHeap,string extra,nint extraHeap,short worldId,int channelType,ulong from,long receivedTime,int language)
+    {
+        WriteFString(addr+0x00,text,textHeap);
+        WriteFString(addr+0x10,name,nameHeap);
+        WriteFString(addr+0x20,chatName,chatNameHeap);
+        WriteFString(addr+0x30,extra,extraHeap);
+        WriteInt16(addr+0x40,worldId);
+        WriteInt32(addr+0x44,channelType);
+        WriteUInt64(addr+0x48,from);
+        WriteInt64(addr+0x50,receivedTime);
+        WriteInt32(addr+0x58,language);
+    }
+    public nint GetAddressAtAddress(nint address,bool? is64bit=true)=>(nint)BitConverter.ToInt64(GetByteArrayAtAddress(address,8),0);
+    public byte[] GetByteArrayAtAddress(nint address,int bufferSize)
+    {
+        byte[] res=new byte[bufferSize];
+        for(int i=0;i<bufferSize;i++)if(_mem.TryGetValue(address+i,out byte b))res[i]=b;
+        return res;
+    }
+    public T GetAtAddress<T>(nint address) where T:struct
+    {
+        byte[] buf=GetByteArrayAtAddress(address,Unsafe.SizeOf<T>());
+        return Unsafe.ReadUnaligned<T>(ref buf[0]);
+    }
+    public string GetStringAtAddress(nint address,Encoding? encoding=null,int bufferSize=256)
+    {
+        encoding??=Encoding.Unicode;
+        string s=encoding.GetString(GetByteArrayAtAddress(address,bufferSize));
+        int idx=s.IndexOf('\0');return idx>=0?s[..idx]:s;
+    }
+    public string GetStringValueAtAddress(nint address,Encoding? encoding=null,int bufferSize=256,bool is64=true)=>GetStringAtAddress(GetAddressAtAddress(address,is64),encoding,bufferSize);
 }

@@ -5,6 +5,9 @@
     <ApplicationManifest>app.manifest</ApplicationManifest><ApplicationIcon>app.ico</ApplicationIcon>
     <PublishSingleFile>true</PublishSingleFile><IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract><SelfContained>true</SelfContained><DebugType>embedded</DebugType>
   </PropertyGroup>
-  <ItemGroup><ProjectReference Include="../Bns.Core/Bns.Core.csproj" /></ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Bns.Core/Bns.Core.csproj" />
+    <ProjectReference Include="../Bns.Memory/Bns.Memory.csproj" />
+  </ItemGroup>
   <ItemGroup><EmbeddedResource Include="avatar.png" LogicalName="Bns.App.avatar.png" /></ItemGroup>
 </Project>

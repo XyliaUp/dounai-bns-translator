@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/Bns.App/Bns.App.csproj" />
+  <Project Path="src/Bns.Core/Bns.Core.csproj" />
+  <Project Path="src/Bns.Memory/Bns.Memory.csproj" />
+</Solution>
